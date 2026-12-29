@@ -3,7 +3,9 @@ const jwt = require("jsonwebtoken");
 
 const authenticate = (req, res, next) => {
   const token = req.cookies?.access_token;
-
+  console.log(access_token);
+  console.log(token);
+  
   if (!token) {
     console.log("Authentication failed: access_token cookie missing");
 
