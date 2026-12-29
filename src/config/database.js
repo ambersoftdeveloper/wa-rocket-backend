@@ -8,9 +8,11 @@ const pool = mysql.createPool({
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
 
-  ssl: {
-    minVersion: "TLSv1.2",
-  },
+  ...(process.env.NODE_ENV === "production" && {
+    ssl: {
+      minVersion: "TLSv1.2",
+    },
+  }),
 
   waitForConnections: true,
   connectionLimit: 10,

@@ -1,0 +1,93 @@
+const express = require('express');
+const { authenticate } = require('../middleware/authMiddleware');
+const service = require('../services/whatsappEmbeddedSignupService');
+const router = express.Router();
+
+// Public configuration contains no secret. Frontend uses this to initialise Meta SDK.
+router.get('/embedded-signup/config', (req, res) => {
+  const { WA_META_APP_ID, WA_EMBEDDED_SIGNUP_CONFIG_ID, WA_GRAPH_VERSION } = process.env;
+  if (!WA_META_APP_ID || !WA_EMBEDDED_SIGNUP_CONFIG_ID) {
+    return res.status(503).json({ success: false, message: 'Meta Embedded Signup is not configured' });
+  }
+  res.json({ success: true, data: {
+    appId: WA_META_APP_ID,
+    configId: WA_EMBEDDED_SIGNUP_CONFIG_ID,
+    graphVersion: WA_GRAPH_VERSION || 'v26.0',
+  }});
+});
+
+router.post('/embedded-signup/complete', authenticate, async (req, res) => {
+  try {
+    const { code, wabaId, phoneNumberId, businessId } = req.body || {};
+    if (!code || !wabaId || !phoneNumberId) {
+      return res.status(400).json({ success: false, message: 'code, wabaId and phoneNumberId are required' });
+    }
+    const data = await service.completeSignup({
+      userId: req.user.id, code, wabaId, phoneNumberId, businessId,
+    });
+    res.status(201).json({ success: true, message: 'WhatsApp number connected', data });
+  } catch (error) {
+    console.error('Embedded Signup completion failed:', error.response?.data || error.message);
+    res.status(error.response?.status || 500).json({
+      success: false,
+      message: error.response?.data?.error?.message || error.message || 'Unable to complete WhatsApp signup',
+    });
+  }
+});
+
+router.get('/accounts', authenticate, async (req, res) => {
+  try {
+    const data = await service.listAccounts(req.user.id);
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error('List WhatsApp accounts failed:', error);
+    res.status(500).json({ success: false, message: 'Unable to load WhatsApp accounts' });
+  }
+});
+
+router.post('/send', authenticate, async (req, res) => {
+  try {
+    const { accountId, to, message } = req.body || {};
+    if (!accountId || !/^\d{8,15}$/.test(String(to || ''))) {
+      return res.status(400).json({ success: false, message: 'accountId and recipient number with country code (digits only) are required' });
+    }
+    if (typeof message !== 'string' || !message.trim() || message.length > 4096) {
+      return res.status(400).json({ success: false, message: 'Message must contain 1–4096 characters' });
+    }
+    const data = await service.sendText({ userId: req.user.id, accountId, to, message: message.trim() });
+    res.json({ success: true, message: 'Message accepted by Meta', data });
+  } catch (error) {
+    console.error('WhatsApp send failed:', error.response?.data || error.message);
+    res.status(error.response?.status || 500).json({
+      success: false, message: error.response?.data?.error?.message || error.message || 'WhatsApp send failed',
+    });
+  }
+});
+
+// Register a number if the Meta flow leaves it pending registration. PIN is a customer-chosen 6-digit code.
+router.post('/accounts/:id/register', authenticate, async (req, res) => {
+  try {
+    const { pin } = req.body || {};
+    if (!/^\d{6}$/.test(String(pin || ''))) {
+      return res.status(400).json({ success: false, message: 'A six-digit WhatsApp two-step verification PIN is required' });
+    }
+    const data = await service.registerPhone({ userId: req.user.id, accountId: req.params.id, pin });
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error('WhatsApp phone registration failed:', error.response?.data || error.message);
+    res.status(error.response?.status || 500).json({ success: false, message: error.response?.data?.error?.message || error.message });
+  }
+});
+
+router.delete('/accounts/:id', authenticate, async (req, res) => {
+  try {
+    const removed = await service.disconnectAccount(req.user.id, req.params.id);
+    if (!removed) return res.status(404).json({ success: false, message: 'WhatsApp account not found' });
+    res.json({ success: true, message: 'Sender disconnected from WA Rocket' });
+  } catch (error) {
+    console.error('WhatsApp disconnect failed:', error);
+    res.status(500).json({ success: false, message: 'Unable to disconnect sender' });
+  }
+});
+
+module.exports = router;
