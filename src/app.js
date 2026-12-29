@@ -18,10 +18,13 @@ app.use(cookieParser());
 const authRoutes = require("./routes/authRoutes");
 const userRoutes = require("./routes/userRoutes");
 const profileRoutes = require("./routes/profile.routes");
+const whatsappWebhook = require("./routes/whatsappWebhook");
 
 app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api", profileRoutes);
+// WhatsApp webhook must be mounted before express.json()
+app.use("/api/callback", whatsappWebhook);
 
 
 module.exports = app;
