@@ -160,18 +160,18 @@ const login = async (req, res, next) => {
       data: result.user,
     });
   } catch (error) {
-    next(error);
+    console.error("LOGIN ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Login failed. Check backend logs."
+    });
   }
 };
 
 // Logout
 const logout = (req, res) => {
-  res.clearCookie("access_token", {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-  });
+  res.clearCookie("access_token", cookieOptions);
 
   return res.status(200).json({
     success: true,
