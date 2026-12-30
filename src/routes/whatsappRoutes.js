@@ -90,4 +90,17 @@ router.delete('/accounts/:id', authenticate, async (req, res) => {
   }
 });
 
+router.get('/accounts/:id/templates', authenticate, async (req, res) => {
+  try {
+    const data = await service.listTemplates({ userId: req.user.id, accountId: req.params.id });
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error('List WhatsApp templates failed:', error.response?.data || error.message);
+    res.status(error.response?.status || 500).json({
+      success: false,
+      message: error.response?.data?.error?.message || error.message || 'Unable to load approved templates',
+    });
+  }
+});
+
 module.exports = router;

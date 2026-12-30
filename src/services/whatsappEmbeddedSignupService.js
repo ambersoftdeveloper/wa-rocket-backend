@@ -85,6 +85,38 @@ async function getOwnedAccount(userId, accountId) {
   return rows[0] || null;
 }
 
+async function listTemplates({ userId, accountId }) {
+  const account = await getOwnedAccount(userId, accountId);
+  if (!account) throw new Error('Connected WhatsApp sender not found');
+  const token = decryptToken(account);
+  const result = await graphGet(`${account.waba_id}/message_templates`, token, {
+    fields: 'id,name,status,language,category,components',
+    limit: 100,
+  });
+  return (result.data || []).filter(item => item.status === 'APPROVED' && !(item.components || []).some(component => component.type === 'HEADER' && (component.format !== 'TEXT' || /\{\{\d+\}\}/.test(component.text || ''))));
+}
+
+async function sendTemplate({ userId, accountId, to, templateName, language, bodyParameters = [] }) {
+  const account = await getOwnedAccount(userId, accountId);
+  if (!account) throw new Error('Connected WhatsApp sender not found');
+  const token = decryptToken(account);
+  const components = bodyParameters.length ? [{
+    type: 'body',
+    parameters: bodyParameters.map(text => ({ type: 'text', text: String(text) })),
+  }] : [];
+  return graphPost(`${account.phone_number_id}/messages`, token, {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to,
+    type: 'template',
+    template: {
+      name: templateName,
+      language: { code: language },
+      ...(components.length ? { components } : {}),
+    },
+  });
+}
+
 async function sendText({ userId, accountId, to, message }) {
   const account = await getOwnedAccount(userId, accountId);
   if (!account) throw new Error('Connected WhatsApp sender not found');
@@ -112,4 +144,4 @@ async function disconnectAccount(userId, accountId) {
   return result.affectedRows > 0;
 }
 
-module.exports = { completeSignup, listAccounts, sendText, registerPhone, disconnectAccount };
+module.exports = { completeSignup, listAccounts, listTemplates, sendTemplate, sendText, registerPhone, disconnectAccount };
