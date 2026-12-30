@@ -40,7 +40,7 @@ Copy the updated `src` directory and SQL migration into your existing backend. I
 
 ## 5. Frontend
 
-Copy `examples/react/ConnectWhatsApp.jsx` into your React/Vite app and render `<ConnectWhatsApp />` on a page behind your existing login. Set `VITE_API_URL=https://YOUR-BACKEND` if the frontend does not use a same-origin proxy. The component expects your existing HTTP-only `access_token` cookie and uses `withCredentials`.
+Copy `examples/react/ConnectWhatsApp.jsx` into your React/Vite app and render `<ConnectWhatsApp />` on a page behind your existing login. Set `WAROCKET_API_URL=https://YOUR-BACKEND` if the frontend does not use a same-origin proxy. The component expects your existing HTTP-only `access_token` cookie and uses `withCredentials`.
 
 ## 6. API endpoints
 

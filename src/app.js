@@ -28,10 +28,12 @@ const authRoutes = require('./routes/authRoutes');
 const userRoutes = require('./routes/userRoutes');
 const profileRoutes = require('./routes/profile.routes');
 const whatsappRoutes = require('./routes/whatsappRoutes');
+const audienceRoutes = require('./routes/audienceRoutes');
 
 app.get('/health', (req, res) => res.json({ success: true, service: 'wa-rocket-backend' }));
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/audiences', audienceRoutes);
 app.use('/api', profileRoutes);
 app.use('/api/whatsapp', whatsappRoutes);
 

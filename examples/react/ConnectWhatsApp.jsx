@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import axios from 'axios';
 
-const API = import.meta.env.VITE_API_URL || '';
+const API = import.meta.env.WAROCKET_API_URL || '';
 const api = axios.create({ baseURL: API, withCredentials: true });
 
 export default function ConnectWhatsApp() {
