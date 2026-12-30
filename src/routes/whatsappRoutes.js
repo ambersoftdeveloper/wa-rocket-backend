@@ -90,6 +90,27 @@ router.delete('/accounts/:id', authenticate, async (req, res) => {
   }
 });
 
+router.post('/accounts/:id/templates', authenticate, async (req, res) => {
+  try {
+    const { name, language, category, components } = req.body || {};
+    const data = await service.createTemplate({ userId: req.user.id, accountId: req.params.id, name, language, category, components });
+    res.status(201).json({ success: true, message: 'Template submitted to Meta for review', data });
+  } catch (error) {
+    console.error('Create WhatsApp template failed:', error.response?.data || error.message);
+    res.status(error.response?.status || 500).json({ success: false, message: error.response?.data?.error?.message || error.message || 'Unable to submit template' });
+  }
+});
+
+router.delete('/accounts/:id/templates', authenticate, async (req, res) => {
+  try {
+    const data = await service.deleteTemplate({ userId: req.user.id, accountId: req.params.id, name: req.query.name });
+    res.json({ success: true, message: 'Template deleted from Meta', data });
+  } catch (error) {
+    console.error('Delete WhatsApp template failed:', error.response?.data || error.message);
+    res.status(error.response?.status || 500).json({ success: false, message: error.response?.data?.error?.message || error.message || 'Unable to delete template' });
+  }
+});
+
 router.get('/accounts/:id/templates', authenticate, async (req, res) => {
   try {
     const data = await service.listTemplates({ userId: req.user.id, accountId: req.params.id });

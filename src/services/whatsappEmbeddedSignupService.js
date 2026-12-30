@@ -90,10 +90,33 @@ async function listTemplates({ userId, accountId }) {
   if (!account) throw new Error('Connected WhatsApp sender not found');
   const token = decryptToken(account);
   const result = await graphGet(`${account.waba_id}/message_templates`, token, {
-    fields: 'id,name,status,language,category,components',
+    fields: 'id,name,status,language,category,components,rejected_reason',
     limit: 100,
   });
-  return (result.data || []).filter(item => item.status === 'APPROVED' && !(item.components || []).some(component => component.type === 'HEADER' && (component.format !== 'TEXT' || /\{\{\d+\}\}/.test(component.text || ''))));
+  return (result.data || []).map(item => ({ ...item, campaign_supported: item.status === 'APPROVED' && !(item.components || []).some(component => component.type === 'HEADER' && (component.format !== 'TEXT' || /\{\{\d+\}\}/.test(component.text || ''))) }));
+}
+
+async function createTemplate({ userId, accountId, name, language, category, components }) {
+  const account = await getOwnedAccount(userId, accountId);
+  if (!account) throw new Error('Connected WhatsApp sender not found');
+  if (!/^[a-z0-9_]{1,512}$/.test(String(name || ''))) throw new Error('Template name must use lowercase letters, numbers and underscores only');
+  if (!language || !['MARKETING', 'UTILITY', 'AUTHENTICATION'].includes(category)) throw new Error('Valid language and template category are required');
+  if (!Array.isArray(components) || !components.some(c => c.type === 'BODY' && String(c.text || '').trim())) throw new Error('A non-empty BODY component is required');
+  const token = decryptToken(account);
+  return graphPost(`${account.waba_id}/message_templates`, token, {
+    name, language, category, components,
+  });
+}
+
+async function deleteTemplate({ userId, accountId, name }) {
+  const account = await getOwnedAccount(userId, accountId);
+  if (!account) throw new Error('Connected WhatsApp sender not found');
+  if (!name) throw new Error('Template name is required');
+  const token = decryptToken(account);
+  const response = await axios.delete(`${graphBase()}/${account.waba_id}/message_templates`, {
+    headers: { Authorization: `Bearer ${token}` }, params: { name }, timeout: 20000,
+  });
+  return response.data;
 }
 
 async function sendTemplate({ userId, accountId, to, templateName, language, bodyParameters = [] }) {
@@ -144,4 +167,4 @@ async function disconnectAccount(userId, accountId) {
   return result.affectedRows > 0;
 }
 
-module.exports = { completeSignup, listAccounts, listTemplates, sendTemplate, sendText, registerPhone, disconnectAccount };
+module.exports = { completeSignup, listAccounts, listTemplates, createTemplate, deleteTemplate, sendTemplate, sendText, registerPhone, disconnectAccount };
