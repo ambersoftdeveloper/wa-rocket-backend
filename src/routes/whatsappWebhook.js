@@ -3,6 +3,7 @@ const express = require("express");
 const crypto = require("crypto");
 
 const router = express.Router();
+const whatsappService = require("../services/whatsappEmbeddedSignupService");
 
 // Meta webhook verification (GET)
 router.get("/", (req, res) => {
@@ -23,7 +24,7 @@ router.get("/", (req, res) => {
 });
 
 // Meta webhook notifications (POST)
-router.post("/", express.raw({ type: "application/json" }), (req, res) => {
+router.post("/", express.raw({ type: "application/json" }), async (req, res) => {
   try {
     const appSecret = process.env.META_APP_SECRET;
     const signature = req.get("X-Hub-Signature-256");
@@ -54,7 +55,7 @@ router.post("/", express.raw({ type: "application/json" }), (req, res) => {
 
     console.log("WhatsApp webhook received:", JSON.stringify(payload));
 
-    // TODO: Process incoming messages and message status updates here.
+    await whatsappService.processStatusWebhook(payload);
 
     return res.sendStatus(200);
 

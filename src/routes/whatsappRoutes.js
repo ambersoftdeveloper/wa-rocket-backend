@@ -18,12 +18,12 @@ router.get('/embedded-signup/config', (req, res) => {
 
 router.post('/embedded-signup/complete', authenticate, async (req, res) => {
   try {
-    const { code, wabaId, phoneNumberId, businessId } = req.body || {};
+    const { code, wabaId, phoneNumberId, businessId, signupMode, signupEvent, isOnBizApp } = req.body || {};
     if (!code || !wabaId || !phoneNumberId) {
       return res.status(400).json({ success: false, message: 'code, wabaId and phoneNumberId are required' });
     }
     const data = await service.completeSignup({
-      userId: req.user.id, code, wabaId, phoneNumberId, businessId,
+      userId: req.user.id, code, wabaId, phoneNumberId, businessId, signupMode, signupEvent, isOnBizApp,
     });
     res.status(201).json({ success: true, message: 'WhatsApp number connected', data });
   } catch (error) {
@@ -42,6 +42,39 @@ router.get('/accounts', authenticate, async (req, res) => {
   } catch (error) {
     console.error('List WhatsApp accounts failed:', error);
     res.status(500).json({ success: false, message: 'Unable to load WhatsApp accounts' });
+  }
+});
+
+router.get('/messages', authenticate, async (req, res) => {
+  try {
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
+    const data = await service.listMessages({ userId: req.user.id, accountId: req.query.accountId || null, status: req.query.status || null, search: req.query.search || null, from: req.query.from || null, to: req.query.to || null, page, limit });
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error('List WhatsApp messages failed:', error);
+    res.status(500).json({ success: false, message: 'Unable to load message records' });
+  }
+});
+
+router.get('/analytics', authenticate, async (req, res) => {
+  try {
+    const data = await service.getMessageStats({ userId: req.user.id, accountId: req.query.accountId || null, from: req.query.from || null, to: req.query.to || null });
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error('WhatsApp analytics failed:', error);
+    res.status(500).json({ success: false, message: 'Unable to load message analytics' });
+  }
+});
+
+router.get('/messages/:id/history', authenticate, async (req, res) => {
+  try {
+    const data = await service.getMessageHistory({ userId: req.user.id, messageId: req.params.id });
+    if (!data) return res.status(404).json({ success: false, message: 'Message not found' });
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error('WhatsApp message history failed:', error);
+    res.status(500).json({ success: false, message: 'Unable to load message history' });
   }
 });
 

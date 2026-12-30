@@ -21,13 +21,18 @@ async function exchangeCode(code) {
   return response.data;
 }
 
-async function completeSignup({ userId, code, wabaId, phoneNumberId, businessId }) {
+async function completeSignup({ userId, code, wabaId, phoneNumberId, businessId, signupMode = 'standard', signupEvent = null, isOnBizApp = false }) {
   if (!/^\d+$/.test(String(wabaId)) || !/^\d+$/.test(String(phoneNumberId))) {
     throw new Error('A valid WABA ID and Phone Number ID are required');
   }
 
   const tokenResult = await exchangeCode(code);
   const token = tokenResult.access_token;
+
+  const coexistence = signupMode === 'coexistence' || signupEvent === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING' || isOnBizApp === true;
+  if (coexistence && signupEvent && signupEvent !== 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING') {
+    throw new Error('Coexistence signup event was not confirmed by Meta');
+  }
 
   // Validate that the returned phone number belongs to an asset the token can access.
   const phone = await graphGet(phoneNumberId, token, {
@@ -46,17 +51,18 @@ async function completeSignup({ userId, code, wabaId, phoneNumberId, businessId 
     `INSERT INTO whatsapp_accounts
       (user_id, waba_id, phone_number_id, business_id, display_phone_number,
        verified_name, quality_rating, token_ciphertext, token_iv, token_auth_tag,
-       token_expires_at, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'connected')
+       token_expires_at, status, onboarding_type)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'connected', ?)
      ON DUPLICATE KEY UPDATE
        user_id = VALUES(user_id), waba_id = VALUES(waba_id), business_id = VALUES(business_id),
        display_phone_number = VALUES(display_phone_number), verified_name = VALUES(verified_name),
        quality_rating = VALUES(quality_rating), token_ciphertext = VALUES(token_ciphertext),
        token_iv = VALUES(token_iv), token_auth_tag = VALUES(token_auth_tag),
-       token_expires_at = VALUES(token_expires_at), status = 'connected', updated_at = CURRENT_TIMESTAMP`,
+       token_expires_at = VALUES(token_expires_at), status = 'connected',
+       onboarding_type = VALUES(onboarding_type), updated_at = CURRENT_TIMESTAMP`,
     [userId, wabaId, phoneNumberId, businessId || null, phone.display_phone_number || null,
       phone.verified_name || null, phone.quality_rating || null,
-      encrypted.ciphertext, encrypted.iv, encrypted.authTag, expiresAt]
+      encrypted.ciphertext, encrypted.iv, encrypted.authTag, expiresAt, coexistence ? 'coexistence' : 'standard']
   );
 
   return {
@@ -65,6 +71,7 @@ async function completeSignup({ userId, code, wabaId, phoneNumberId, businessId 
     displayPhoneNumber: phone.display_phone_number || null,
     verifiedName: phone.verified_name || null,
     qualityRating: phone.quality_rating || null,
+    onboardingType: coexistence ? 'coexistence' : 'standard',
   };
 }
 
@@ -119,35 +126,119 @@ async function deleteTemplate({ userId, accountId, name }) {
   return response.data;
 }
 
+async function recordAndSend({ userId, account, to, messageType, content, requestBody }) {
+  const [insert] = await db.execute(
+    `INSERT INTO whatsapp_messages (user_id, account_id, phone_number_id, recipient, message_type, message_content, status)
+     VALUES (?, ?, ?, ?, ?, ?, 'queued')`,
+    [userId, account.id, account.phone_number_id, String(to), messageType, content]
+  );
+  const messageId = insert.insertId;
+  try {
+    const token = decryptToken(account);
+    const response = await graphPost(`${account.phone_number_id}/messages`, token, requestBody);
+    const wamid = response.messages?.[0]?.id || null;
+    await db.execute(
+      `UPDATE whatsapp_messages SET wamid = ?, status = ?, accepted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      [wamid, 'sent', messageId]
+    );
+    await db.execute(
+      `INSERT INTO whatsapp_message_status_history (message_id, status, event_payload) VALUES (?, 'sent', ?)`,
+      [messageId, JSON.stringify(response)]
+    );
+    return { ...response, localMessageId: messageId, status: 'sent' };
+  } catch (error) {
+    const details = error.response?.data || { message: error.message };
+    await db.execute(
+      `UPDATE whatsapp_messages SET status = 'failed', error_code = ?, error_message = ?, failed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      [details.error?.code ? String(details.error.code) : null, details.error?.message || error.message, messageId]
+    );
+    await db.execute(
+      `INSERT INTO whatsapp_message_status_history (message_id, status, error_code, error_message, event_payload) VALUES (?, 'failed', ?, ?, ?)`,
+      [messageId, details.error?.code ? String(details.error.code) : null, details.error?.message || error.message, JSON.stringify(details)]
+    );
+    throw error;
+  }
+}
+
 async function sendTemplate({ userId, accountId, to, templateName, language, bodyParameters = [] }) {
   const account = await getOwnedAccount(userId, accountId);
   if (!account) throw new Error('Connected WhatsApp sender not found');
-  const token = decryptToken(account);
-  const components = bodyParameters.length ? [{
-    type: 'body',
-    parameters: bodyParameters.map(text => ({ type: 'text', text: String(text) })),
-  }] : [];
-  return graphPost(`${account.phone_number_id}/messages`, token, {
-    messaging_product: 'whatsapp',
-    recipient_type: 'individual',
-    to,
-    type: 'template',
-    template: {
-      name: templateName,
-      language: { code: language },
-      ...(components.length ? { components } : {}),
-    },
-  });
+  const components = bodyParameters.length ? [{ type: 'body', parameters: bodyParameters.map(text => ({ type: 'text', text: String(text) })) }] : [];
+  const requestBody = {
+    messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'template',
+    template: { name: templateName, language: { code: language }, ...(components.length ? { components } : {}) },
+  };
+  return recordAndSend({ userId, account, to, messageType: 'template', content: JSON.stringify({ templateName, language, bodyParameters }), requestBody });
 }
 
 async function sendText({ userId, accountId, to, message }) {
   const account = await getOwnedAccount(userId, accountId);
   if (!account) throw new Error('Connected WhatsApp sender not found');
-  const token = decryptToken(account);
-  return graphPost(`${account.phone_number_id}/messages`, token, {
-    messaging_product: 'whatsapp', recipient_type: 'individual', to,
-    type: 'text', text: { preview_url: false, body: message },
+  return recordAndSend({
+    userId, account, to, messageType: 'text', content: message,
+    requestBody: { messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'text', text: { preview_url: false, body: message } },
   });
+}
+
+async function processStatusWebhook(payload) {
+  const entries = payload.entry || [];
+  for (const entry of entries) for (const change of (entry.changes || [])) {
+    const value = change.value || {};
+    const phoneNumberId = value.metadata?.phone_number_id;
+    for (const item of (value.statuses || [])) {
+      const status = String(item.status || '').toLowerCase();
+      if (!['sent', 'delivered', 'read', 'failed'].includes(status) || !item.id) continue;
+      const errors = item.errors || [];
+      const err = errors[0] || {};
+      const [rows] = await db.execute(
+        `SELECT id FROM whatsapp_messages WHERE wamid = ? AND phone_number_id = ? LIMIT 1`, [item.id, phoneNumberId]
+      );
+      if (!rows.length) continue;
+      const id = rows[0].id;
+      const timestamp = item.timestamp ? new Date(Number(item.timestamp) * 1000) : new Date();
+      const timeColumn = ({ sent: 'sent_at', delivered: 'delivered_at', read: 'read_at', failed: 'failed_at' })[status];
+      await db.execute(
+        `UPDATE whatsapp_messages SET status = ?, ${timeColumn} = ?, error_code = ?, error_message = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        [status, timestamp, err.code ? String(err.code) : null, err.message || err.title || null, id]
+      );
+      await db.execute(
+        `INSERT INTO whatsapp_message_status_history (message_id, status, error_code, error_message, event_payload) VALUES (?, ?, ?, ?, ?)`,
+        [id, status, err.code ? String(err.code) : null, err.message || err.title || null, JSON.stringify(item)]
+      );
+    }
+  }
+}
+
+async function listMessages({ userId, accountId, status, search, from, to, page = 1, limit = 25 }) {
+  const where = ['m.user_id = ?']; const params = [userId];
+  if (accountId) { where.push('m.account_id = ?'); params.push(accountId); }
+  if (status) { where.push('m.status = ?'); params.push(status); }
+  if (search) { where.push('(m.recipient LIKE ? OR m.message_content LIKE ? OR m.wamid LIKE ?)'); const q = `%${search}%`; params.push(q, q, q); }
+  if (from) { where.push('m.created_at >= ?'); params.push(from); }
+  if (to) { where.push('m.created_at < DATE_ADD(?, INTERVAL 1 DAY)'); params.push(to); }
+  const offset = (page - 1) * limit;
+  const [rows] = await db.execute(`SELECT m.* FROM whatsapp_messages m WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ? OFFSET ?`, [...params, limit, offset]);
+  const [count] = await db.execute(`SELECT COUNT(*) AS total FROM whatsapp_messages m WHERE ${where.join(' AND ')}`, params);
+  return { items: rows, total: Number(count[0].total), page, limit };
+}
+
+async function getMessageStats({ userId, accountId, from, to }) {
+  const where = ['user_id = ?']; const params = [userId];
+  if (accountId) { where.push('account_id = ?'); params.push(accountId); }
+  if (from) { where.push('created_at >= ?'); params.push(from); }
+  if (to) { where.push('created_at < DATE_ADD(?, INTERVAL 1 DAY)'); params.push(to); }
+  const clause = where.join(' AND ');
+  const [summary] = await db.execute(`SELECT COUNT(*) total, SUM(status='sent') sent, SUM(status='delivered') delivered, SUM(status='read') read_count, SUM(status='failed') failed, SUM(status='queued') queued FROM whatsapp_messages WHERE ${clause}`, params);
+  const [daily] = await db.execute(`SELECT DATE(created_at) AS date, COUNT(*) total, SUM(status='delivered') delivered, SUM(status='read') read_count, SUM(status='failed') failed FROM whatsapp_messages WHERE ${clause} GROUP BY DATE(created_at) ORDER BY date`, params);
+  const [breakdown] = await db.execute(`SELECT status, COUNT(*) count FROM whatsapp_messages WHERE ${clause} GROUP BY status`, params);
+  return { summary: summary[0], daily, breakdown };
+}
+
+async function getMessageHistory({ userId, messageId }) {
+  const [owned] = await db.execute('SELECT id FROM whatsapp_messages WHERE id = ? AND user_id = ?', [messageId, userId]);
+  if (!owned.length) return null;
+  const [rows] = await db.execute('SELECT * FROM whatsapp_message_status_history WHERE message_id = ? ORDER BY id ASC', [messageId]);
+  return rows;
 }
 
 async function registerPhone({ userId, accountId, pin }) {
@@ -167,4 +258,4 @@ async function disconnectAccount(userId, accountId) {
   return result.affectedRows > 0;
 }
 
-module.exports = { completeSignup, listAccounts, listTemplates, createTemplate, deleteTemplate, sendTemplate, sendText, registerPhone, disconnectAccount };
+module.exports = { completeSignup, listAccounts, listTemplates, createTemplate, deleteTemplate, sendTemplate, sendText, registerPhone, disconnectAccount, processStatusWebhook, listMessages, getMessageStats, getMessageHistory };
