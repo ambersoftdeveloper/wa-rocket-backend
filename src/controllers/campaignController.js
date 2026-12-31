@@ -117,6 +117,7 @@ exports.send = async (req, res) => {
        FROM audience_contacts ac
        WHERE ac.audience_id=?
        AND ac.consent_status='approved'
+       AND COALESCE(ac.whatsapp_status, 'unknown') <> 'undeliverable'
        AND NOT EXISTS (
          SELECT 1
          FROM campaign_messages cm

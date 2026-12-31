@@ -53,7 +53,8 @@ router.post("/", express.raw({ type: "application/json" }), async (req, res) => 
 
     const payload = JSON.parse(req.body.toString("utf8"));
 
-    console.log("WhatsApp webhook received:", JSON.stringify(payload));
+    const entryCount = Array.isArray(payload.entry) ? payload.entry.length : 0;
+    console.log("WhatsApp webhook received:", { entryCount });
 
     await whatsappService.processStatusWebhook(payload);
 

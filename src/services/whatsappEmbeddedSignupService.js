@@ -182,29 +182,148 @@ async function sendText({ userId, accountId, to, message }) {
 
 async function processStatusWebhook(payload) {
   const entries = payload.entry || [];
-  for (const entry of entries) for (const change of (entry.changes || [])) {
-    const value = change.value || {};
-    const phoneNumberId = value.metadata?.phone_number_id;
-    for (const item of (value.statuses || [])) {
-      const status = String(item.status || '').toLowerCase();
-      if (!['sent', 'delivered', 'read', 'failed'].includes(status) || !item.id) continue;
-      const errors = item.errors || [];
-      const err = errors[0] || {};
-      const [rows] = await db.execute(
-        `SELECT id FROM whatsapp_messages WHERE wamid = ? AND phone_number_id = ? LIMIT 1`, [item.id, phoneNumberId]
-      );
-      if (!rows.length) continue;
-      const id = rows[0].id;
-      const timestamp = item.timestamp ? new Date(Number(item.timestamp) * 1000) : new Date();
-      const timeColumn = ({ sent: 'sent_at', delivered: 'delivered_at', read: 'read_at', failed: 'failed_at' })[status];
-      await db.execute(
-        `UPDATE whatsapp_messages SET status = ?, ${timeColumn} = ?, error_code = ?, error_message = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-        [status, timestamp, err.code ? String(err.code) : null, err.message || err.title || null, id]
-      );
-      await db.execute(
-        `INSERT INTO whatsapp_message_status_history (message_id, status, error_code, error_message, event_payload) VALUES (?, ?, ?, ?, ?)`,
-        [id, status, err.code ? String(err.code) : null, err.message || err.title || null, JSON.stringify(item)]
-      );
+
+  for (const entry of entries) {
+    for (const change of (entry.changes || [])) {
+      const value = change.value || {};
+      const phoneNumberId = String(value.metadata?.phone_number_id || "");
+
+      if (!phoneNumberId) continue;
+
+      // A genuine inbound message proves that this recipient can use WhatsApp.
+      // This is a real interaction signal, not a Meta pre-check endpoint.
+      const inboundMessages = value.messages || [];
+      if (inboundMessages.length) {
+        const [accountRows] = await db.execute(
+          `SELECT user_id
+           FROM whatsapp_accounts
+           WHERE phone_number_id = ?
+           LIMIT 1`,
+          [phoneNumberId]
+        );
+
+        if (accountRows.length) {
+          const contactOwnerId = accountRows[0].user_id;
+
+          for (const inbound of inboundMessages) {
+            const sender = String(inbound.from || "").replace(/\D/g, "");
+            if (!/^\d{8,15}$/.test(sender)) continue;
+
+            const eventDate = inbound.timestamp
+              ? new Date(Number(inbound.timestamp) * 1000)
+              : new Date();
+            const eventAt = Number.isNaN(eventDate.getTime())
+              ? new Date()
+              : eventDate;
+
+            await db.execute(
+              `UPDATE audience_contacts ac
+               INNER JOIN audiences a ON a.id = ac.audience_id
+               SET ac.whatsapp_status = 'confirmed',
+                   ac.whatsapp_verified_at = COALESCE(ac.whatsapp_verified_at, ?),
+                   ac.whatsapp_last_checked_at = ?,
+                   ac.whatsapp_last_message_at = ?,
+                   ac.whatsapp_last_error_code = NULL
+               WHERE a.user_id = ?
+                 AND REPLACE(ac.phone, '+', '') = ?`,
+              [eventAt, eventAt, eventAt, contactOwnerId, sender]
+            );
+          }
+        }
+      }
+
+      // Track outbound message delivery receipts. Only delivered/read confirm
+      // reachability. "sent" means accepted/sent by the platform, not delivered.
+      for (const item of (value.statuses || [])) {
+        const status = String(item.status || "").toLowerCase();
+        if (!["sent", "delivered", "read", "failed"].includes(status) || !item.id) {
+          continue;
+        }
+
+        const errors = item.errors || [];
+        const err = errors[0] || {};
+
+        const [rows] = await db.execute(
+          `SELECT id, user_id, recipient
+           FROM whatsapp_messages
+           WHERE wamid = ? AND phone_number_id = ?
+           LIMIT 1`,
+          [item.id, phoneNumberId]
+        );
+
+        if (!rows.length) continue;
+
+        const message = rows[0];
+        const messageId = message.id;
+        const timestamp = item.timestamp
+          ? new Date(Number(item.timestamp) * 1000)
+          : new Date();
+        const eventAt = Number.isNaN(timestamp.getTime()) ? new Date() : timestamp;
+        const timeColumn = ({
+          sent: "sent_at",
+          delivered: "delivered_at",
+          read: "read_at",
+          failed: "failed_at",
+        })[status];
+
+        await db.execute(
+          `UPDATE whatsapp_messages
+           SET status = ?, ${timeColumn} = ?, error_code = ?, error_message = ?,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+          [
+            status,
+            eventAt,
+            err.code ? String(err.code) : null,
+            err.message || err.title || null,
+            messageId,
+          ]
+        );
+
+        await db.execute(
+          `INSERT INTO whatsapp_message_status_history
+           (message_id, status, error_code, error_message, event_payload)
+           VALUES (?, ?, ?, ?, ?)`,
+          [
+            messageId,
+            status,
+            err.code ? String(err.code) : null,
+            err.message || err.title || null,
+            JSON.stringify(item),
+          ]
+        );
+
+        const recipient = String(message.recipient || "").replace(/\D/g, "");
+        if (!/^\d{8,15}$/.test(recipient)) continue;
+
+        if (status === "delivered" || status === "read") {
+          await db.execute(
+            `UPDATE audience_contacts ac
+             INNER JOIN audiences a ON a.id = ac.audience_id
+             SET ac.whatsapp_status = 'confirmed',
+                 ac.whatsapp_verified_at = COALESCE(ac.whatsapp_verified_at, ?),
+                 ac.whatsapp_last_checked_at = ?,
+                 ac.whatsapp_last_error_code = NULL
+             WHERE a.user_id = ?
+               AND REPLACE(ac.phone, '+', '') = ?`,
+            [eventAt, eventAt, message.user_id, recipient]
+          );
+        } else if (status === "failed" && String(err.code) === "131026") {
+          // Meta's 131026 is "undeliverable"; it can have multiple causes.
+          // Do not overwrite a previously confirmed contact.
+          await db.execute(
+            `UPDATE audience_contacts ac
+             INNER JOIN audiences a ON a.id = ac.audience_id
+             SET ac.whatsapp_status =
+                   IF(ac.whatsapp_status = 'confirmed', 'confirmed', 'undeliverable'),
+                 ac.whatsapp_last_checked_at = ?,
+                 ac.whatsapp_last_error_code = ?
+             WHERE a.user_id = ?
+               AND REPLACE(ac.phone, '+', '') = ?`,
+            [eventAt, String(err.code), message.user_id, recipient]
+          );
+        }
+      }
     }
   }
 }

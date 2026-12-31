@@ -254,7 +254,12 @@ exports.listContacts = async (req, res) => {
       `SELECT id, name, phone,
               audience_id AS audienceId,
               created_at AS createdAt,
-              consent_status AS consentStatus
+              consent_status AS consentStatus,
+              whatsapp_status AS whatsappStatus,
+              whatsapp_verified_at AS whatsappVerifiedAt,
+              whatsapp_last_checked_at AS whatsappLastCheckedAt,
+              whatsapp_last_message_at AS whatsappLastMessageAt,
+              whatsapp_last_error_code AS whatsappLastErrorCode
        FROM audience_contacts
        WHERE audience_id = ? ${where}
        ORDER BY id DESC LIMIT ? OFFSET ?`,
@@ -315,7 +320,7 @@ exports.createContact = async (req, res) => {
 
     // Internal consent status, not Meta approval.
     const consentStatus =
-      req.body?.consent === true ? "opted_in" : "pending_consent";
+      req.body?.consent === true ? "approved" : "pending";
 
     const [result] = await db.query(
       `INSERT INTO audience_contacts
@@ -378,14 +383,36 @@ exports.updateContact = async (req, res) => {
       });
     }
 
+    const [[existingContact]] = await db.query(
+      "SELECT phone FROM audience_contacts WHERE id = ? AND audience_id = ? LIMIT 1",
+      [contactId, id]
+    );
+
+    if (!existingContact) {
+      return res.status(404).json({
+        success: false,
+        message: "Contact not found"
+      });
+    }
+
+    const phoneChanged = phone !== existingContact.phone;
     const consentStatus =
-      req.body?.consent === true ? "opted_in" : "pending_consent";
+      req.body?.consent === true ? "approved" : "pending";
 
     const [result] = await db.query(
       `UPDATE audience_contacts
-       SET name = ?, phone = ?, consent_status = ?
+       SET name = ?, phone = ?, consent_status = ?,
+           whatsapp_status = IF(?, 'unknown', whatsapp_status),
+           whatsapp_verified_at = IF(?, NULL, whatsapp_verified_at),
+           whatsapp_last_checked_at = IF(?, NULL, whatsapp_last_checked_at),
+           whatsapp_last_message_at = IF(?, NULL, whatsapp_last_message_at),
+           whatsapp_last_error_code = IF(?, NULL, whatsapp_last_error_code)
        WHERE id = ? AND audience_id = ?`,
-      [name, phone, consentStatus, contactId, id]
+      [
+        name, phone, consentStatus,
+        phoneChanged, phoneChanged, phoneChanged, phoneChanged, phoneChanged,
+        contactId, id
+      ]
     );
 
     if (!result.affectedRows) {
@@ -557,9 +584,7 @@ exports.importContactsCsv = async (req, res) => {
     let duplicates = 0;
 
     for (const contact of valid) {
-      const consentStatus = contact.consent
-        ? "opted_in"
-        : "pending_consent";
+      const consentStatus = contact.consent ? "approved" : "pending";
 
       const [result] = await connection.query(
         `INSERT IGNORE INTO audience_contacts
