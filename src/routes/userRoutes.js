@@ -22,13 +22,21 @@ console.log("FINAL USER ROUTE CHECK:", {
   authenticate: typeof authenticate,
 });
 
-router.get("/", authenticate, getUsers);
-router.post("/", authenticate, createUser);
-router.put("/:id", authenticate, updateUser);
-router.delete("/:id", authenticate, deleteUser);
+// User management (including credit editing) is administrator-only.
+const db = require("../config/database");
+router.use(authenticate, async (req,res,next) => {
+  try {
+    const [[user]] = await db.query("SELECT is_admin FROM users WHERE id=?", [req.user.id]);
+    if (!user || Number(user.is_admin) !== 1) return res.status(403).json({success:false,message:"Administrator access required"});
+    next();
+  } catch (e) { next(e); }
+});
+router.get("/", getUsers);
+router.post("/", createUser);
+router.put("/:id", updateUser);
+router.delete("/:id", deleteUser);
 router.put(
   "/:id/change-password",
-  authenticate,
   changeUserPassword
 );
 

@@ -27,7 +27,7 @@ exports.list = async (req, res) => {
       `SELECT c.id,c.name,c.audience_id AS audienceId,a.name AS audienceName,
         c.whatsapp_account_id AS accountId,c.template_name AS templateName,
         c.template_language AS templateLanguage,c.body_parameters AS bodyParameters,c.status,c.total_recipients AS totalRecipients,
-        c.sent_count AS sentCount,c.failed_count AS failedCount,c.created_at AS createdAt,c.sent_at AS sentAt
+        c.sent_count AS sentCount,c.failed_count AS failedCount,c.created_at AS createdAt,c.sent_at AS sentAt,c.scheduled_at AS scheduledAt
        FROM campaigns c JOIN audiences a ON a.id=c.audience_id
        WHERE c.user_id=? ${where} ORDER BY c.id DESC LIMIT ? OFFSET ?`,
       [...params, limit, (page-1)*limit]);
@@ -78,28 +78,34 @@ exports.send = async (req,res) => {
   const userId=owner(req);
   const campaign=await ownedCampaign(req.params.id,userId);
   if (!campaign) return res.status(404).json({success:false,message:'Campaign not found'});
-  if (!['draft','failed','partial'].includes(campaign.status)) return res.status(409).json({success:false,message:`Campaign cannot be sent while status is ${campaign.status}`});
+  if (!(req.worker === true ? campaign.status === 'scheduled' : ['draft','failed','partial'].includes(campaign.status))) return res.status(409).json({success:false,message:`Campaign cannot be sent while status is ${campaign.status}`});
   const [[audience]]=await db.query('SELECT id,last_sent_at FROM audiences WHERE id=? AND user_id=?',[campaign.audience_id,userId]);
   if (!audience) return res.status(404).json({success:false,message:'Audience not found'});
   const [[totalRow]] = await db.query('SELECT COUNT(*) AS total FROM audience_contacts WHERE audience_id=?',[campaign.audience_id]);
   if (!Number(totalRow.total)) return res.status(400).json({success:false,message:'This audience has no contacts'});
+  const [[unapproved]]=await db.query("SELECT COUNT(*) total FROM audience_contacts WHERE audience_id=? AND consent_status <> 'approved'",[campaign.audience_id]);
+  if (Number(unapproved.total)) return res.status(400).json({success:false,message:'All contacts require recorded opt-in before sending'});
   const [[prior]] = await db.query("SELECT COUNT(*) AS sent FROM campaign_messages WHERE campaign_id=? AND status='sent'",[campaign.id]);
   const [contacts]=await db.query(
     `SELECT ac.id,ac.name,ac.phone FROM audience_contacts ac
-     WHERE ac.audience_id=? AND NOT EXISTS (
+     WHERE ac.audience_id=? AND ac.consent_status='approved' AND NOT EXISTS (
        SELECT 1 FROM campaign_messages cm WHERE cm.campaign_id=? AND cm.contact_id=ac.id AND cm.status='sent'
      ) ORDER BY ac.id`,[campaign.audience_id,campaign.id]);
   let parameters=[];
   try { parameters=typeof campaign.body_parameters==='string'?JSON.parse(campaign.body_parameters||'[]'):(campaign.body_parameters||[]); } catch { parameters=[]; }
   const [claim]=await db.query(
-    "UPDATE campaigns SET status='sending',total_recipients=?,sent_count=?,failed_count=0 WHERE id=? AND user_id=? AND status IN ('draft','failed','partial')",
-    [Number(totalRow.total),Number(prior.sent),campaign.id,userId]
+    "UPDATE campaigns SET status='sending',total_recipients=?,sent_count=?,failed_count=0 WHERE id=? AND user_id=? AND status=? AND (status <> 'scheduled' OR scheduled_at <= UTC_TIMESTAMP())",
+    [Number(totalRow.total),Number(prior.sent),campaign.id,userId,campaign.status]
   );
   if (!claim.affectedRows) return res.status(409).json({success:false,message:'Campaign is already being sent or has already been sent'});
   await db.query("DELETE FROM campaign_messages WHERE campaign_id=? AND status='failed'",[campaign.id]);
   let sent=Number(prior.sent),failed=0;
   for (const contact of contacts) {
+    let reserved=false;
     try {
+      const [debit]=await db.query("UPDATE users SET credits=credits-1 WHERE id=? AND credits>=1",[userId]);
+      if (!debit.affectedRows) throw new Error('Insufficient credits');
+      reserved=true;
       const response=await whatsapp.sendTemplate({
         userId, accountId:campaign.whatsapp_account_id, to:String(contact.phone).replace(/^\+/,''),
         templateName:campaign.template_name,language:campaign.template_language,bodyParameters:parameters
@@ -109,6 +115,10 @@ exports.send = async (req,res) => {
         [campaign.id,contact.id,contact.phone,messageId]);
       sent++;
     } catch(error) {
+      // Refund only a definite Meta HTTP rejection; network timeouts may have been accepted.
+      if (reserved && error.response?.status >= 400 && error.response?.status < 500) {
+        await db.query("UPDATE users SET credits=credits+1 WHERE id=?",[userId]);
+      }
       const reason=error.response?.data?.error?.message || error.message || 'Meta send failed';
       await db.query("INSERT INTO campaign_messages (campaign_id,contact_id,recipient_phone,status,error_message) VALUES (?,?,?,'failed',?)",
         [campaign.id,contact.id,contact.phone,String(reason).slice(0,2000)]);
@@ -116,9 +126,24 @@ exports.send = async (req,res) => {
     }
     if ((sent+failed)%25===0) await db.query('UPDATE campaigns SET sent_count=?,failed_count=? WHERE id=?',[sent,failed,campaign.id]);
   }
-  const status=sent===contacts.length?'sent':sent>0?'partial':'failed';
+  const status=failed===0 && sent>0?'sent':sent>0?'partial':'failed';
   await db.query('UPDATE campaigns SET status=?,sent_count=?,failed_count=?,sent_at=? WHERE id=?',
     [status,sent,failed,sent?new Date():null,campaign.id]);
   if (sent>0) await db.query('UPDATE audiences SET last_sent_at=CURRENT_TIMESTAMP WHERE id=?',[campaign.audience_id]);
   res.json({success:true,message:'Campaign send process finished',data:{campaignId:Number(campaign.id),status,total:contacts.length,sent,failed}});
+};
+
+exports.schedule = async (req,res) => {
+  try {
+    const value = req.body?.scheduledAt;
+    if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value))
+      return res.status(400).json({success:false,message:'Provide an ISO UTC scheduledAt'});
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now())
+      return res.status(400).json({success:false,message:'Choose a future time'});
+    const [result]=await db.query("UPDATE campaigns SET status='scheduled',scheduled_at=? WHERE id=? AND user_id=? AND status IN ('draft','failed')",
+      [date.toISOString().slice(0,19).replace('T',' '),req.params.id,owner(req)]);
+    if (!result.affectedRows) return res.status(409).json({success:false,message:'Campaign cannot be scheduled'});
+    res.json({success:true,message:'Campaign scheduled'});
+  } catch(e) { console.error(e); res.status(500).json({success:false,message:'Unable to schedule campaign'}); }
 };

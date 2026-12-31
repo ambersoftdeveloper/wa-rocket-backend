@@ -8,4 +8,5 @@ router.post('/',controller.create);
 router.put('/:id',controller.update);
 router.delete('/:id',controller.remove);
 router.post('/:id/send',controller.send);
+router.post('/:id/schedule',controller.schedule);
 module.exports=router;

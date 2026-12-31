@@ -68,7 +68,7 @@ exports.createUser = async (req, res) => {
         pin || null,
         isAdmin || null,
         apiKey || null,
-        credits || null,
+        credits ?? 100,
       ]
     );
 

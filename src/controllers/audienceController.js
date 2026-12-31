@@ -133,7 +133,7 @@ exports.listContacts = async (req, res) => {
       `SELECT COUNT(*) AS total FROM audience_contacts WHERE audience_id = ? ${where}`, params
     );
     const [rows] = await db.query(
-      `SELECT id, name, phone, audience_id AS audienceId, created_at AS createdAt
+      `SELECT id, name, phone, audience_id AS audienceId, created_at AS createdAt, consent_status AS consentStatus
        FROM audience_contacts WHERE audience_id = ? ${where}
        ORDER BY id DESC LIMIT ? OFFSET ?`,
       [...params, limit, (page - 1) * limit]
@@ -156,8 +156,8 @@ exports.createContact = async (req, res) => {
     }
     if (!await findAudience(id, userId(req))) return res.status(404).json({ success: false, message: "Audience not found" });
     const [result] = await db.query(
-      "INSERT INTO audience_contacts (audience_id, name, phone) VALUES (?, ?, ?)",
-      [id, name, phone]
+      "INSERT INTO audience_contacts (audience_id, name, phone, consent_status) VALUES (?, ?, ?, ?)",
+      [id, name, phone, req.body?.consent === true ? "approved" : "pending"]
     );
     res.status(201).json({ success: true, message: "Contact added", data: { id: Number(result.insertId), name, phone } });
   } catch (error) {
@@ -175,8 +175,8 @@ exports.updateContact = async (req, res) => {
     if (!name || name.length > 150 || !validPhone(phone)) return res.status(400).json({ success: false, message: "A valid name and phone number are required" });
     if (!await findAudience(id, userId(req))) return res.status(404).json({ success: false, message: "Audience not found" });
     const [result] = await db.query(
-      "UPDATE audience_contacts SET name = ?, phone = ? WHERE id = ? AND audience_id = ?",
-      [name, phone, contactId, id]
+      "UPDATE audience_contacts SET name = ?, phone = ?, consent_status = ? WHERE id = ? AND audience_id = ?",
+      [name, phone, req.body?.consent === true ? "approved" : "pending", contactId, id]
     );
     if (!result.affectedRows) return res.status(404).json({ success: false, message: "Contact not found" });
     res.json({ success: true, message: "Contact updated" });
@@ -227,7 +227,7 @@ exports.importContactsCsv = async (req, res) => {
     records.forEach((record, index) => {
       const contact = normalizeContact(record);
       if (!contact.name || contact.name.length > 150 || !validPhone(contact.phone)) invalidRows.push(index + 2);
-      else valid.push(contact);
+      else valid.push({...contact, consent: String(record.consent || "").toLowerCase() === "yes"});
     });
     if (!valid.length) return res.status(400).json({ success: false, message: "No valid contacts found", data: { invalidRows } });
 
@@ -236,8 +236,8 @@ exports.importContactsCsv = async (req, res) => {
     let duplicates = 0;
     for (const contact of valid) {
       const [result] = await connection.query(
-        `INSERT IGNORE INTO audience_contacts (audience_id, name, phone) VALUES (?, ?, ?)`,
-        [id, contact.name, contact.phone]
+        `INSERT IGNORE INTO audience_contacts (audience_id, name, phone, consent_status) VALUES (?, ?, ?, ?)`,
+        [id, contact.name, contact.phone, contact.consent ? "approved" : "pending"]
       );
       if (result.affectedRows) imported += 1;
       else duplicates += 1;
