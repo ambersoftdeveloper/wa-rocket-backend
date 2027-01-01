@@ -1,0 +1,11 @@
+const express=require('express');
+const {authenticate}=require('../middleware/authMiddleware');
+const controller=require('../controllers/walletController');
+const router=express.Router();
+router.use(authenticate);
+router.get('/',controller.summary);
+router.get('/transactions',controller.transactions);
+router.get('/admin/overview',controller.adminOverview);
+router.post('/admin/fund',controller.fundAdmin);
+router.post('/admin/allocate',controller.allocate);
+module.exports=router;

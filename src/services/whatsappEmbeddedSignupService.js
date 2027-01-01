@@ -1,5 +1,6 @@
 const axios = require('axios');
 const db = require('../config/database');
+const wallet = require('./walletService');
 const { encryptToken, decryptToken } = require('../utils/tokenCrypto');
 
 const graphBase = () => `https://graph.facebook.com/${process.env.WA_GRAPH_VERSION || 'v26.0'}`;
@@ -148,8 +149,13 @@ async function recordAndSend({ userId, account, to, messageType, content, reques
     [userId, account.id, account.phone_number_id, String(to), messageType, content]
   );
   const messageId = insert.insertId;
+  let charged = false;
+  let requestStarted = false;
   try {
+    await wallet.debitMessage(userId, messageId, `WhatsApp ${messageType} message to ${to}`);
+    charged = true;
     const token = decryptToken(account);
+    requestStarted = true;
     const response = await graphPost(`${account.phone_number_id}/messages`, token, requestBody);
     const wamid = response.messages?.[0]?.id || null;
     await db.execute(
@@ -163,6 +169,10 @@ async function recordAndSend({ userId, account, to, messageType, content, reques
     return { ...response, localMessageId: messageId, status: 'sent' };
   } catch (error) {
     const details = error.response?.data || { message: error.message };
+    // Refund only a definite Meta 4xx rejection. Network/5xx outcomes can be ambiguous.
+    if (charged && (!requestStarted || (error.response?.status >= 400 && error.response?.status < 500))) {
+      await wallet.refundMessage(userId, messageId, 'WhatsApp message was not accepted');
+    }
     await db.execute(
       `UPDATE whatsapp_messages SET status = 'failed', error_code = ?, error_message = ?, failed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
       [details.error?.code ? String(details.error.code) : null, details.error?.message || error.message, messageId]

@@ -68,9 +68,11 @@ exports.createUser = async (req, res) => {
         pin || null,
         isAdmin || null,
         apiKey || null,
-        credits ?? 100,
+        0,
       ]
     );
+
+    await db.query("INSERT IGNORE INTO wallet_accounts (owner_type, owner_id, balance) VALUES ('user', ?, 0.00)", [result.insertId]);
 
     return res.status(201).json({
       success: true,
@@ -117,8 +119,7 @@ exports.updateUser = async (req, res) => {
        city = ?,
        pin = ?,
        is_admin = ?,
-       api_key = ?,
-       credits = ?
+       api_key = ?
        WHERE id = ?`,
       [
         name,
@@ -132,7 +133,6 @@ exports.updateUser = async (req, res) => {
         pin,
         isAdmin,
         apiKey,
-        credits,
         id,
       ]
     );

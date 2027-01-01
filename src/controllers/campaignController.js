@@ -1,5 +1,6 @@
 const db = require('../config/database');
 const whatsapp = require('../services/whatsappEmbeddedSignupService');
+const wallet = require('../services/walletService');
 
 const validId = value => /^\d+$/.test(String(value || '')) && Number(value) > 0;
 const owner = req => Number(req.user.id);
@@ -285,8 +286,6 @@ exports.send = async (req, res) => {
     console.log("======================================");
 
     for (const contact of contacts) {
-      let reserved = false;
-
       try {
         console.log("--------------------------------------");
         console.log("Sending WhatsApp message");
@@ -294,17 +293,8 @@ exports.send = async (req, res) => {
         console.log("Contact ID:", contact.id);
         console.log("Recipient:", contact.phone);
 
-        // Reserve one credit.
-        const [debit] = await db.query(
-          "UPDATE users SET credits=credits-1 WHERE id=? AND credits>=1",
-          [userId]
-        );
-
-        if (!debit.affectedRows) {
-          throw new Error("Insufficient credits");
-        }
-
-        reserved = true;
+        // sendTemplate applies the central wallet charge of ₹1.50 per accepted message.
+        // The service refunds definite Meta 4xx rejections and preserves ambiguous outcomes.
 
         // Call WhatsApp Cloud API.
         const response = await whatsapp.sendTemplate({
@@ -366,18 +356,6 @@ exports.send = async (req, res) => {
 
       } catch (error) {
         const metaError = error.response?.data?.error || {};
-
-        // Refund credits only for definite HTTP 4xx rejections.
-        if (
-          reserved &&
-          error.response?.status >= 400 &&
-          error.response?.status < 500
-        ) {
-          await db.query(
-            "UPDATE users SET credits=credits+1 WHERE id=?",
-            [userId]
-          );
-        }
 
         const errorDetails = {
           message:
