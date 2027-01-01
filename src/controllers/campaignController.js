@@ -74,6 +74,52 @@ exports.remove = async (req,res) => {
   } catch(e) { console.error('Campaign delete failed',e); res.status(500).json({success:false,message:'Unable to delete campaign'}); }
 };
 
+
+exports.analytics = async (req, res) => {
+  try {
+    const search = String(req.query.search || '').trim();
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 10));
+    const clauses = ['c.user_id = ?'];
+    const params = [owner(req)];
+    if (search) { clauses.push('(c.name LIKE ? OR c.template_name LIKE ? OR a.name LIKE ?)'); const q = `%${search}%`; params.push(q,q,q); }
+    const where = clauses.join(' AND ');
+    const [[count]] = await db.query(`SELECT COUNT(*) total FROM campaigns c JOIN audiences a ON a.id=c.audience_id WHERE ${where}`, params);
+    const [rows] = await db.query(
+      `SELECT c.id,c.name,c.status,c.template_name AS templateName,c.template_language AS templateLanguage,
+        c.total_recipients AS totalRecipients,c.sent_count AS sentCount,c.failed_count AS failedCount,
+        c.created_at AS createdAt,c.sent_at AS sentAt,a.name AS audienceName,
+        COALESCE(SUM(cm.status='delivered'),0) AS deliveredCount,
+        COALESCE(SUM(cm.status='read'),0) AS readCount,
+        COALESCE(SUM(cm.status='failed'),0) AS loggedFailedCount,
+        COALESCE(SUM(cm.status IN ('sent','delivered','read')),0) AS acceptedCount
+       FROM campaigns c JOIN audiences a ON a.id=c.audience_id
+       LEFT JOIN campaign_messages cm ON cm.campaign_id=c.id
+       WHERE ${where}
+       GROUP BY c.id,c.name,c.status,c.template_name,c.template_language,c.total_recipients,c.sent_count,c.failed_count,c.created_at,c.sent_at,a.name
+       ORDER BY c.id DESC LIMIT ? OFFSET ?`, [...params,limit,(page-1)*limit]);
+    res.json({success:true,data:rows.map(r=>({...r,id:Number(r.id),totalRecipients:Number(r.totalRecipients||0),sentCount:Number(r.sentCount||0),failedCount:Number(r.failedCount||0),deliveredCount:Number(r.deliveredCount||0),readCount:Number(r.readCount||0),acceptedCount:Number(r.acceptedCount||0),loggedFailedCount:Number(r.loggedFailedCount||0)})),meta:{page,limit,total:Number(count.total),pages:Math.ceil(Number(count.total)/limit)}});
+  } catch(e) { console.error('Campaign analytics failed',e); res.status(500).json({success:false,message:'Unable to load campaign analytics'}); }
+};
+
+exports.logs = async (req, res) => {
+  try {
+    const campaign = await ownedCampaign(req.params.id, owner(req));
+    if (!campaign) return res.status(404).json({success:false,message:'Campaign not found'});
+    const page = Math.max(1, Number.parseInt(req.query.page,10)||1);
+    const limit = Math.min(100,Math.max(1,Number.parseInt(req.query.limit,10)||25));
+    const status = String(req.query.status||'').trim();
+    const search = String(req.query.search||'').trim();
+    const clauses=['cm.campaign_id=?']; const params=[campaign.id];
+    if (['sent','delivered','read','failed'].includes(status)) { clauses.push('cm.status=?'); params.push(status); }
+    if (search) { clauses.push('(cm.recipient_phone LIKE ? OR cm.error_message LIKE ?)'); const q=`%${search}%`; params.push(q,q); }
+    const where=clauses.join(' AND ');
+    const [[count]]=await db.query(`SELECT COUNT(*) total FROM campaign_messages cm WHERE ${where}`,params);
+    const [rows]=await db.query(`SELECT cm.id,cm.contact_id AS contactId,cm.recipient_phone AS recipientPhone,cm.status,cm.meta_message_id AS metaMessageId,cm.error_message AS errorMessage,cm.created_at AS createdAt,cm.updated_at AS updatedAt FROM campaign_messages cm WHERE ${where} ORDER BY cm.id DESC LIMIT ? OFFSET ?`,[...params,limit,(page-1)*limit]);
+    res.json({success:true,data:rows,meta:{page,limit,total:Number(count.total),pages:Math.ceil(Number(count.total)/limit)}});
+  } catch(e) { console.error('Campaign logs failed',e); res.status(500).json({success:false,message:'Unable to load campaign sending logs'}); }
+};
+
 exports.send = async (req, res) => {
   const userId = owner(req);
   let campaign = null;
@@ -123,7 +169,7 @@ exports.send = async (req, res) => {
          FROM campaign_messages cm
          WHERE cm.campaign_id=?
          AND cm.contact_id=ac.id
-         AND cm.status='sent'
+         AND cm.status IN ('sent','delivered','read')
        )
        ORDER BY ac.id`,
       [campaign.audience_id, campaign.id]
@@ -131,7 +177,7 @@ exports.send = async (req, res) => {
 
     if (!contacts.length) {
       const [[prior]] = await db.query(
-        "SELECT COUNT(*) AS sent FROM campaign_messages WHERE campaign_id=? AND status='sent'",
+        "SELECT COUNT(*) AS sent FROM campaign_messages WHERE campaign_id=? AND status IN ('sent','delivered','read')",
         [campaign.id]
       );
 
@@ -178,7 +224,7 @@ exports.send = async (req, res) => {
     const [[prior]] = await db.query(
       `SELECT COUNT(*) AS sent
        FROM campaign_messages
-       WHERE campaign_id=? AND status='sent'`,
+       WHERE campaign_id=? AND status IN ('sent','delivered','read')`,
       [campaign.id]
     );
 
@@ -225,12 +271,6 @@ exports.send = async (req, res) => {
     }
 
     claimed = true;
-
-    // Remove previous failed attempts before retrying.
-    await db.query(
-      "DELETE FROM campaign_messages WHERE campaign_id=? AND status='failed'",
-      [campaign.id]
-    );
 
     let sent = Number(prior.sent);
     let failed = 0;

@@ -4,6 +4,8 @@ const controller=require('../controllers/campaignController');
 const router=express.Router();
 router.use(authenticate);
 router.get('/',controller.list);
+router.get('/analytics',controller.analytics);
+router.get('/:id/logs',controller.logs);
 router.post('/',controller.create);
 router.put('/:id',controller.update);
 router.delete('/:id',controller.remove);

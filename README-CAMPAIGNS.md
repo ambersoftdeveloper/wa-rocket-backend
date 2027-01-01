@@ -19,3 +19,20 @@ events to the stored `meta_message_id` values.
 Partial/failed campaigns can be retried; previously accepted recipients are skipped.
 Meta template approval, messaging limits, opt-in rules, quality controls and charges
 still apply. Send only to contacts who have consented to receive messages.
+
+## Campaign sending logs and campaign-wise analytics
+
+Before deploying this update, execute `sql/campaign-sending-logs.sql` once in the
+same TiDB database used by WA Rocket. The migration expands recipient log status
+tracking to `sent`, `delivered`, `read`, and `failed`, adds an update timestamp,
+and indexes Meta message IDs for webhook lookups.
+
+The authenticated API now exposes:
+
+- `GET /api/campaigns/analytics` — paginated campaign-wise totals.
+- `GET /api/campaigns/:id/logs` — recipient-level sending logs for one owned campaign.
+
+The WhatsApp analytics page lists each campaign separately and opens its recipient
+logs. Meta status webhooks update campaign log rows by `meta_message_id`.
+Failed attempts are retained when a campaign is retried, so the log is auditable;
+recipients with an accepted/delivered/read attempt are not sent again on retry.

@@ -258,6 +258,15 @@ async function processStatusWebhook(payload) {
         const errors = item.errors || [];
         const err = errors[0] || {};
 
+        // Campaign messages do not have a row in whatsapp_messages. Update
+        // their independent recipient log before looking up one-to-one sends.
+        await db.execute(
+          `UPDATE campaign_messages
+           SET status = ?, error_message = COALESCE(?, error_message), updated_at = CURRENT_TIMESTAMP
+           WHERE meta_message_id = ?`,
+          [status, err.message || err.title || null, item.id]
+        );
+
         const [rows] = await db.execute(
           `SELECT id, user_id, recipient
            FROM whatsapp_messages
