@@ -26,7 +26,7 @@ router.get("/", (req, res) => {
 // Meta webhook notifications (POST)
 router.post("/", express.raw({ type: "application/json" }), async (req, res) => {
   try {
-    const appSecret = process.env.META_APP_SECRET;
+    const appSecret = process.env.WA_META_APP_SECRET || process.env.META_APP_SECRET;
     const signature = req.get("X-Hub-Signature-256");
 
     if (!appSecret || !signature || !Buffer.isBuffer(req.body)) {

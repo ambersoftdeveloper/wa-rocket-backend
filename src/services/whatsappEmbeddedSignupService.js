@@ -21,23 +21,36 @@ async function exchangeCode(code) {
   return response.data;
 }
 
-async function completeSignup({ userId, code, wabaId, phoneNumberId, businessId, signupMode = 'standard', signupEvent = null, isOnBizApp = false }) {
+async function completeSignup({ userId, code, wabaId, phoneNumberId, businessId, signupMode = 'standard', signupEvent = null }) {
   if (!/^\d+$/.test(String(wabaId)) || !/^\d+$/.test(String(phoneNumberId))) {
     throw new Error('A valid WABA ID and Phone Number ID are required');
+  }
+
+  // Never infer Coexistence from a client-side toggle. Meta's completion event
+  // is the source of truth for which onboarding flow actually completed.
+  const coexistence = signupEvent === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING';
+  const standardFinish = signupEvent === 'FINISH';
+  if (!coexistence && !standardFinish) {
+    throw new Error('Meta did not confirm a completed WhatsApp signup flow. Please finish the popup and try again.');
+  }
+  if (signupMode === 'coexistence' && !coexistence) {
+    throw new Error('Meta completed standard onboarding, not WhatsApp Business App Coexistence. Check your Meta configuration and eligibility.');
+  }
+  if (signupMode === 'standard' && coexistence) {
+    throw new Error('Meta completed Coexistence onboarding, but the selected mode was standard. Please retry using Coexistence.');
   }
 
   const tokenResult = await exchangeCode(code);
   const token = tokenResult.access_token;
 
-  const coexistence = signupMode === 'coexistence' || signupEvent === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING' || isOnBizApp === true;
-  if (coexistence && signupEvent && signupEvent !== 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING') {
-    throw new Error('Coexistence signup event was not confirmed by Meta');
-  }
-
   // Validate that the returned phone number belongs to an asset the token can access.
   const phone = await graphGet(phoneNumberId, token, {
-    fields: 'id,display_phone_number,verified_name,quality_rating,platform_type',
+    fields: 'id,display_phone_number,verified_name,quality_rating,platform_type,is_on_biz_app',
   });
+
+  if (coexistence && phone.is_on_biz_app !== true) {
+    throw new Error('Meta returned the Coexistence completion event, but the phone number is not confirmed as connected to the WhatsApp Business app. Check the phone number status in WhatsApp Manager and try again.');
+  }
 
   // Subscribe this Meta app to the customer's WABA so webhooks can be delivered.
   await graphPost(`${wabaId}/subscribed_apps`, token);
@@ -71,6 +84,8 @@ async function completeSignup({ userId, code, wabaId, phoneNumberId, businessId,
     displayPhoneNumber: phone.display_phone_number || null,
     verifiedName: phone.verified_name || null,
     qualityRating: phone.quality_rating || null,
+    isOnBizApp: phone.is_on_biz_app === true,
+    platformType: phone.platform_type || null,
     onboardingType: coexistence ? 'coexistence' : 'standard',
   };
 }

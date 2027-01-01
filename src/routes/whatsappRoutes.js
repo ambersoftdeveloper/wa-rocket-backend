@@ -113,12 +113,12 @@ router.get('/embedded-signup/config', (req, res) => {
 
 router.post('/embedded-signup/complete', authenticate, async (req, res) => {
   try {
-    const { code, wabaId, phoneNumberId, businessId, signupMode, signupEvent, isOnBizApp } = req.body || {};
+    const { code, wabaId, phoneNumberId, businessId, signupMode, signupEvent } = req.body || {};
     if (!code || !wabaId || !phoneNumberId) {
       return res.status(400).json({ success: false, message: 'code, wabaId and phoneNumberId are required' });
     }
     const data = await service.completeSignup({
-      userId: req.user.id, code, wabaId, phoneNumberId, businessId, signupMode, signupEvent, isOnBizApp,
+      userId: req.user.id, code, wabaId, phoneNumberId, businessId, signupMode, signupEvent,
     });
     res.status(201).json({ success: true, message: 'WhatsApp number connected', data });
   } catch (error) {

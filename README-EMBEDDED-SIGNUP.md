@@ -32,7 +32,7 @@ Do not put app secret, access tokens or encryption key in React/Vite variables.
 
 ## 3. Database migration
 
-Run `sql/whatsapp_accounts.sql` once against the existing TiDB database. It assumes your existing `users` table has a primary key named `id` compatible with BIGINT. If your actual `users.id` type differs, adjust `whatsapp_accounts.user_id` to match before running the foreign key constraint.
+Run `sql/whatsapp_accounts.sql` and the `onboarding_type` migration in `sql/whatsapp_message_tracking.sql` against the existing TiDB database (run the latter only if its column is not already present). The latter file also creates message analytics tables used by the current service. It assumes your existing `users` table has a primary key named `id` compatible with BIGINT. If your actual `users.id` type differs, adjust `whatsapp_accounts.user_id` to match before running the foreign key constraint.
 
 ## 4. Deploy backend
 
@@ -62,5 +62,5 @@ Free-form text messages are allowed only within the WhatsApp customer-service wi
 - The frontend never receives the customer access token.
 - The `whatsapp_accounts` table has a unique `phone_number_id`, so one phone number is linked to one WA Rocket user in this schema.
 - Embedded Signup v4 session payloads can vary with Meta configuration. Test the exact `WA_EMBEDDED_SIGNUP` postMessage payload in your Meta app. If your configuration returns IDs under a different structure, adapt the frontend parser; do not trust client-supplied IDs without backend Graph API validation (the backend validates the phone ID using the exchanged token).
-- Standard onboarding and Business App Coexistence have different eligibility and session events. Coexistence must be enabled in the Meta configuration; this code listens for its completion event but cannot enable eligibility by itself.
+- Standard onboarding and Business App Coexistence have different completion events. This integration now records Coexistence only when Meta returns `FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING`; selecting the Coexistence button is not proof that Meta completed that flow. Coexistence must be enabled in the Meta configuration and the business/phone number must be eligible; code cannot grant eligibility.
 - The webhook currently validates signatures and logs payloads; production message persistence, queueing, and tenant-specific event processing are separate next steps.
