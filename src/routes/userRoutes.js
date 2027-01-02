@@ -8,6 +8,7 @@ const {
   updateUser,
   deleteUser,
   changeUserPassword,
+  updateUserSubscription,
 } = require("../controllers/userController");
 
 const authMiddleware = require("../middleware/authMiddleware");
@@ -34,6 +35,7 @@ router.use(authenticate, async (req,res,next) => {
 router.get("/", getUsers);
 router.post("/", createUser);
 router.put("/:id", updateUser);
+router.put("/:id/subscription", updateUserSubscription);
 router.delete("/:id", deleteUser);
 router.put(
   "/:id/change-password",

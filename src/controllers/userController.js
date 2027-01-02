@@ -6,7 +6,7 @@ exports.getUsers = async (req, res) => {
   try {
     const [users] = await db.query(`
       SELECT id, name, email, phone, company,
-             designation, status, address, city, pin, is_admin AS isAdmin, api_key AS apiKey, credits
+             designation, status, address, city, pin, is_admin AS isAdmin, subscription_end_at AS subscriptionEndAt
       FROM users
       ORDER BY id DESC
     `);
@@ -36,9 +36,7 @@ exports.createUser = async (req, res) => {
       city,
       pin,
       isAdmin,
-      apiKey,
       password,
-      credits,
       status = 1,
     } = req.body;
 
@@ -66,8 +64,8 @@ exports.createUser = async (req, res) => {
         address || null,
         city || null,
         pin || null,
-        isAdmin || null,
-        apiKey || null,
+        Number(isAdmin) === 1 ? 1 : 0,
+        null,
         0,
       ]
     );
@@ -103,8 +101,6 @@ exports.updateUser = async (req, res) => {
       city,
       pin,
       isAdmin,
-      apiKey,
-      credits,
     } = req.body;
 
     await db.query(
@@ -118,8 +114,7 @@ exports.updateUser = async (req, res) => {
        address = ?,
        city = ?,
        pin = ?,
-       is_admin = ?,
-       api_key = ?
+       is_admin = ?
        WHERE id = ?`,
       [
         name,
@@ -131,8 +126,7 @@ exports.updateUser = async (req, res) => {
         address,
         city,
         pin,
-        isAdmin,
-        apiKey,
+        Number(isAdmin) === 1 ? 1 : 0,
         id,
       ]
     );
@@ -220,5 +214,30 @@ exports.changeUserPassword = async (req, res) => {
       success: false,
       message: "Unable to change password",
     });
+  }
+};
+
+
+// Admin updates a user's subscription expiry date.
+exports.updateUserSubscription = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { expiryDate } = req.body;
+    if (typeof expiryDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(expiryDate)) {
+      return res.status(400).json({ success: false, message: "A valid expiry date (YYYY-MM-DD) is required." });
+    }
+    const parsed = new Date(`${expiryDate}T00:00:00Z`);
+    if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== expiryDate) {
+      return res.status(400).json({ success: false, message: "Invalid expiry date." });
+    }
+    const [result] = await db.query(
+      "UPDATE users SET subscription_end_at = CONCAT(?, ' 23:59:59') WHERE id = ?",
+      [expiryDate, id]
+    );
+    if (!result.affectedRows) return res.status(404).json({ success: false, message: "User not found." });
+    return res.json({ success: true, message: "Subscription expiry date updated successfully." });
+  } catch (error) {
+    console.error("Update subscription expiry error:", error);
+    return res.status(500).json({ success: false, message: "Unable to update subscription expiry date." });
   }
 };
