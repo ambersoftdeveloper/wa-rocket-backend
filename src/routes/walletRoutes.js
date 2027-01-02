@@ -8,4 +8,5 @@ router.get('/transactions',controller.transactions);
 router.get('/admin/overview',controller.adminOverview);
 router.post('/admin/fund',controller.fundAdmin);
 router.post('/admin/allocate',controller.allocate);
+router.put('/admin/message-cost',controller.updateMessageCost);
 module.exports=router;

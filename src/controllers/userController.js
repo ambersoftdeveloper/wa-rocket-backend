@@ -53,8 +53,8 @@ exports.createUser = async (req, res) => {
 
     const [result] = await db.query(
       `INSERT INTO users
-       (name, email, phone, company, designation, password, status, address, city, pin, is_admin, api_key, credits)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (name, email, phone, company, designation, password, status, address, city, pin, is_admin, api_key, credits, subscription_start_at, subscription_end_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), DATE_ADD(NOW(), INTERVAL 30 DAY))`,
       [
         name,
         email,

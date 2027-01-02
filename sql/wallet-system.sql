@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS wallet_transactions (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   wallet_id BIGINT UNSIGNED NOT NULL,
   user_id BIGINT NULL,
-  transaction_type ENUM('admin_funding','credit_allocation','message_charge','message_refund','adjustment') NOT NULL,
+  transaction_type ENUM('admin_funding','credit_allocation','message_charge','message_refund','adjustment','user_topup') NOT NULL,
   direction ENUM('credit','debit') NOT NULL,
   amount DECIMAL(12,2) NOT NULL,
   reference_type VARCHAR(40) NULL,
@@ -29,3 +29,12 @@ CREATE TABLE IF NOT EXISTS wallet_transactions (
 INSERT IGNORE INTO wallet_accounts (owner_type,owner_id,balance) VALUES ('admin',0,0.00);
 INSERT IGNORE INTO wallet_accounts (owner_type,owner_id,balance)
 SELECT 'user',id,COALESCE(credits,0) FROM users;
+
+
+-- Configurable platform-wide wallet charge. One rupee adds one credit.
+CREATE TABLE IF NOT EXISTS wallet_settings (
+  setting_key VARCHAR(100) NOT NULL PRIMARY KEY,
+  setting_value VARCHAR(100) NOT NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+INSERT IGNORE INTO wallet_settings (setting_key,setting_value) VALUES ('message_cost_credits','1');

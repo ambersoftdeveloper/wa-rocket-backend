@@ -38,6 +38,12 @@ const login = async (email, password, keepLoggedIn) => {
     return null;
   }
 
+  if (!Number(user.is_admin) && user.subscription_end_at && new Date(user.subscription_end_at).getTime() <= Date.now()) {
+    const error = new Error('Your 30-day subscription has expired. Please contact support to renew.');
+    error.code = 'SUBSCRIPTION_EXPIRED';
+    throw error;
+  }
+
   const token = jwt.sign(
     { id: user.id },
     process.env.JWT_SECRET,
@@ -59,6 +65,8 @@ const login = async (email, password, keepLoggedIn) => {
       credits: user.credits,
       isAdmin: user.is_admin,
       apiKey: user.api_key,
+      subscriptionEndAt: user.subscription_end_at,
+      subscriptionDaysRemaining: user.is_admin ? null : Math.max(0, Math.ceil((new Date(user.subscription_end_at).getTime()-Date.now())/86400000)),
     },
   };
 };

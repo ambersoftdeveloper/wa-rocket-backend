@@ -162,6 +162,7 @@ const login = async (req, res, next) => {
   } catch (error) {
     console.error("LOGIN ERROR:", error);
 
+    if (error.code === 'SUBSCRIPTION_EXPIRED') return res.status(403).json({success:false,code:'SUBSCRIPTION_EXPIRED',message:error.message});
     return res.status(500).json({
       success: false,
       message: "Login failed. Check backend logs."
@@ -184,7 +185,7 @@ const getMe = async (req, res) => {
     const userId = req.user.id;
 
     const [users] = await db.query(
-      `SELECT id, name, email, phone, company, designation, is_admin AS isAdmin, api_key as apiKey
+      `SELECT id, name, email, phone, company, designation, is_admin AS isAdmin, api_key as apiKey, subscription_start_at AS subscriptionStartAt, subscription_end_at AS subscriptionEndAt, CASE WHEN is_admin=1 THEN NULL ELSE GREATEST(0, CEIL(TIMESTAMPDIFF(SECOND,NOW(),subscription_end_at)/86400)) END AS subscriptionDaysRemaining
        FROM users
        WHERE id = ?
        LIMIT 1`,

@@ -11,7 +11,7 @@ const findByEmail = async (email) => {
 
 const createUser = async (name, email, password) => {
   const [result] = await db.execute(
-    "INSERT INTO users (name, email, password) VALUES (?, ?, ?)",
+    "INSERT INTO users (name, email, password, subscription_start_at, subscription_end_at) VALUES (?, ?, ?, NOW(), DATE_ADD(NOW(), INTERVAL 30 DAY))",
     [name, email, password]
   );
 

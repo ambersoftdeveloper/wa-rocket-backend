@@ -1,5 +1,5 @@
 const db = require('../config/database');
-const { ensureWallets } = require('../services/walletService');
+const { ensureWallets, getMessageCost } = require('../services/walletService');
 const isAdmin = async (req) => {
   const [[row]] = await db.query('SELECT is_admin FROM users WHERE id=?', [req.user.id]);
   return row && Number(row.is_admin) === 1;
@@ -13,7 +13,7 @@ exports.summary = async (req,res) => {
       await ensureWallets(connection,userId);
       const [[wallet]] = await connection.query("SELECT balance FROM wallet_accounts WHERE owner_type='user' AND owner_id=?",[userId]);
       const [[admin]] = await connection.query("SELECT balance FROM wallet_accounts WHERE owner_type='admin' AND owner_id=0");
-      res.json({success:true,data:{balance:Number(wallet?.balance||0),messageRate:1.5,adminBalance:await isAdmin(req)?Number(admin?.balance||0):undefined}});
+      res.json({success:true,data:{balance:Number(wallet?.balance||0),messageCostCredits:await getMessageCost(connection),adminBalance:await isAdmin(req)?Number(admin?.balance||0):undefined}});
     } finally { connection.release(); }
   } catch(e) { console.error('Wallet summary failed',e); res.status(500).json({success:false,message:'Unable to load wallet'}); }
 };
@@ -43,7 +43,8 @@ exports.adminOverview = async (req,res) => {
       await connection.query("INSERT IGNORE INTO wallet_accounts (owner_type,owner_id,balance) VALUES ('admin',0,0.00)");
       const [[admin]] = await connection.query("SELECT balance FROM wallet_accounts WHERE owner_type='admin' AND owner_id=0");
       const [users] = await connection.query(`SELECT u.id,u.name,u.email,COALESCE(w.balance,u.credits,0) AS balance FROM users u LEFT JOIN wallet_accounts w ON w.owner_type='user' AND w.owner_id=u.id ORDER BY u.id DESC`);
-      res.json({success:true,data:{adminBalance:Number(admin.balance),users:users.map(u=>({...u,id:Number(u.id),balance:Number(u.balance)}))}});
+      const messageCostCredits = await getMessageCost(connection);
+      res.json({success:true,data:{adminBalance:Number(admin.balance),messageCostCredits,users:users.map(u=>({...u,id:Number(u.id),balance:Number(u.balance)}))}});
     } finally { connection.release(); }
   } catch(e) { console.error('Wallet admin overview failed',e); res.status(500).json({success:false,message:'Unable to load wallet administration'}); }
 };
@@ -82,4 +83,15 @@ exports.allocate = async (req,res) => {
     await connection.commit(); res.json({success:true,message:'Credits allocated successfully'});
   } catch(e) { await connection.rollback(); res.status(400).json({success:false,message:e.message||'Unable to allocate credits'}); }
   finally { connection.release(); }
+};
+
+
+exports.updateMessageCost = async (req,res) => {
+  try {
+    if (!await isAdmin(req)) return res.status(403).json({success:false,message:'Administrator access required'});
+    const cost = Number(req.body?.messageCostCredits);
+    if (!Number.isFinite(cost) || cost <= 0 || cost > 100000) return res.status(400).json({success:false,message:'Message cost must be greater than zero'});
+    await db.query("INSERT INTO wallet_settings (setting_key,setting_value) VALUES ('message_cost_credits',?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)", [String(cost)]);
+    return res.json({success:true,message:'Message cost updated',data:{messageCostCredits:cost}});
+  } catch (e) { console.error('Message cost update failed',e); return res.status(500).json({success:false,message:'Unable to update message cost'}); }
 };
